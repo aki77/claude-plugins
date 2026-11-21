@@ -23,7 +23,7 @@
     {
       "name": "plan-rubocop-review",
       "source": "./plugins/plan-rubocop-review",
-      "description": "PreToolUse(ExitPlanMode) hook that validates Ruby code blocks in the plan with RuboCop (--stdin) before allowing exit"
+      "description": "PreToolUse(ExitPlanMode) hook that validates Ruby code blocks in the plan with RuboCop (--stdin) before allowing exit; also supports manual validation of a plan written in a document file"
     },
     {
       "name": "plan-archive",

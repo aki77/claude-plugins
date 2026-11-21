@@ -1,12 +1,14 @@
 # plan-rubocop-review
 
-Plan Mode 終了時（`ExitPlanMode`）に、プラン本文中に書かれた **Ruby コードブロック**を RuboCop（プロジェクトの `.rubocop.yml` 準拠）で検証するプラグインです。実装着手前にスタイル・規約違反を潰すことを狙います。
+Plan Mode 終了時（`ExitPlanMode`）に、プラン本文中に書かれた **Ruby コードブロック**を RuboCop（プロジェクトの `.rubocop.yml` 準拠）で検証するプラグインです。実装着手前にスタイル・規約違反を潰すことを狙います。Plan Mode 以外でドキュメントファイルに書いたプランも、ファイルを指定してエージェントに検証を依頼できます（手動ファイル検証）。
 
 ## 背景
 
 Claude Code の Plan Mode では、実装前のプランに具体的な Ruby コードが含まれることがあります。しかしそのコードが RuboCop を通るかは実装してみるまで分かりません。
 
 このプラグインは `ExitPlanMode` を `PreToolUse` フックで捕捉し、`plan-rubocop-review-run` スキルを起動して、プランに書かれた Ruby コードブロックを `rubocop --stdin <想定パス>` で検証します。違反があればプラン内のコードを修正させてから実装に進ませます。
+
+ドキュメントファイル（例: `docs/plans/foo.md`）に書いたプランは、「docs/plans/foo.md を plan-rubocop-review で検証して」のようにエージェントへ依頼すると、エージェントが `plan-rubocop-review-run` スキルにファイルパスを渡して起動します。この場合、結果（`VERDICT` と検証サマリ）を報告するのみで、ファイルの編集やマーカー追記は行いません。
 
 ## しくみ
 
@@ -19,16 +21,19 @@ Claude Code の Plan Mode では、実装前のプランに具体的な Ruby コ
 5. Claude 本体は `plan-rubocop-review-run` スキルを起動し、その手順に従う:
    1. プラン本文から ` ```ruby ` コードブロックを列挙し、各ブロックの**本来の配置パス**を直前の見出し・記述から推定する（推定できないブロックは検証をスキップ）
    2. `rubocop-stdin.mjs` にコードと推定パスを渡し、検証先プロジェクトのルートで `bundle exec rubocop --server --stdin <path> --format json --force-exclusion` を実行する（**ファイルは作成・変更せず `--stdin` でメモリ上で検証**）。[RuboCop server mode](https://docs.rubocop.org/rubocop/latest/usage/server.html) を使うため初回でサーバが常駐してブート時間を削減し、全ブロック検証後にスクリプトが `--stop-server` でサーバを停止する
-   3. 違反があればプラン内の該当コードブロックを RuboCop 指摘に沿って修正し、マーカーは付けずに再度 `ExitPlanMode` を呼ぶ
-   4. 違反がなければプラン末尾にマーカーを追記して `ExitPlanMode` を呼ぶ → ステップ 2 で即座に許可される
-   5. 検証したブロック数・スキップしたブロック数・違反件数を必ずユーザーに報告する
-6. マーカーが付かないまま検証回数が上限に到達すると、フックは素通し（`ExitPlanMode` を許可）し、無限ループを防ぐ
+   3. スキルは結果（1 行目が `VERDICT: PASS` / `VERDICT: FAIL`）と検証サマリ（検証・スキップしたブロック数、違反件数、検証不能の旨）を出力して終了する。`VERDICT: FAIL` のときはブロックごとの違反リストも出力する。スキル自体はプラン・ファイルの編集・マーカー追記・`ExitPlanMode` 呼び出しを行わない
+6. 結果が `VERDICT: FAIL` なら、フックの reason の指示に従って本体が違反リストに沿ってプラン内の該当コードブロックを修正し（マーカーは付けずに）、再度 `ExitPlanMode` を呼ぶ
+7. 結果が `VERDICT: PASS` のときのみ、フックの reason の指示に従って本体がプラン末尾にマーカーを追記して `ExitPlanMode` を呼ぶ → ステップ 2 で即座に許可される
+8. フックの reason の指示に従って、本体は検証サマリ（検証したブロック数・スキップしたブロック数・違反件数）を必ずユーザーに報告する
+9. マーカーが付かないまま検証回数が上限に到達すると、フックは素通し（`ExitPlanMode` を許可）し、無限ループを防ぐ
+
+手動ファイル検証では、ステップ 5-1〜5-3 を共通のスキルがそのまま実行します（プラン本文は引数のファイルパスから読み込む）。フックを経由しないためマーカーや `ExitPlanMode` の処理は発生せず、`VERDICT` と検証サマリ（FAIL 時は違反リスト）が報告されるだけで、ファイルは編集されません。ファイルパスが指定されない場合は、パスの指定を求めて終了します。
 
 RuboCop の判定は終了コード／JSON で決定論的に出るため、`plan-rule-review` のようなレビュー専用サブエージェントへの委譲は行わず、本体が直接検証します。
 
 ### カスタマイズ
 
-検証手順・パス推定方針・出力形式はすべて [`skills/plan-rubocop-review-run/SKILL.md`](skills/plan-rubocop-review-run/SKILL.md) に Markdown で記述されています。挙動を変えたい場合はフックスクリプト（`.mjs`）ではなくこの `SKILL.md` を編集してください。RuboCop 実行のラッパは [`skills/plan-rubocop-review-run/scripts/rubocop-stdin.mjs`](skills/plan-rubocop-review-run/scripts/rubocop-stdin.mjs) にあります。
+検証手順・パス推定方針・出力形式は [`skills/plan-rubocop-review-run/SKILL.md`](skills/plan-rubocop-review-run/SKILL.md) に Markdown で記述されています。判定の挙動を変えたい場合はこの `SKILL.md` を編集してください。`ExitPlanMode` 時の後処理（マーカー追記・プラン修正・再 `ExitPlanMode`・ユーザー報告の指示と厳守事項）は [`hooks/review-plan-rubocop.mjs`](hooks/review-plan-rubocop.mjs) の `buildReason` にあります。RuboCop 実行のラッパは [`skills/plan-rubocop-review-run/scripts/rubocop-stdin.mjs`](skills/plan-rubocop-review-run/scripts/rubocop-stdin.mjs) にあります。
 
 ## インストール
 
@@ -55,7 +60,7 @@ RuboCop の判定は終了コード／JSON で決定論的に出るため、`pla
 
 [`plan-rule-review`](../plan-rule-review/) プラグインと**併用可能**です。両者は同じ `PreToolUse(ExitPlanMode)` で発火しますが、名前空間（セッションファイル名・マーカー文字列・環境変数名・スキル名）がすべて別物のため、セッション管理とマーカー判定は混線しません。
 
-- 両方がインストールされていると、初回の `ExitPlanMode` で両フックが deny し、本体に 2 つのスキル実行指示が同時に注入されます。本体は両スキルを順に実行し、各自のマーカー（`<!-- plan-rule-review: passed -->` と `<!-- plan-rubocop-review: passed -->`）を付けます。両マーカーが揃った再 `ExitPlanMode` で両フックとも素通しし、承認に進みます。
+- 両方がインストールされていると、初回の `ExitPlanMode` で両フックが deny し、本体に 2 つのスキル実行指示が同時に注入されます。本体は両スキルを順に実行して各 VERDICT を受け取り、それぞれの reason の指示に従って各自のマーカー（`<!-- plan-rule-review: passed -->` と `<!-- plan-rubocop-review: passed -->`）を付けます（`VERDICT: PASS` のときのみ）。両マーカーが揃った再 `ExitPlanMode` で両フックとも素通しし、承認に進みます。
 - 片方のスキルがプランを修正して再 `ExitPlanMode` しても、各フックは自分のマーカーの有無だけを見るため、すでに通過した側は再検証されません。
 - セッション上限（`PLAN_RULE_REVIEW_MAX` / `PLAN_RUBOCOP_REVIEW_MAX`）は独立にカウントされ、無限ループ防止も独立して機能します。
 
