@@ -18,7 +18,7 @@
     {
       "name": "plan-rule-review",
       "source": "./plugins/plan-rule-review",
-      "description": "PreToolUse(ExitPlanMode) hook that reviews the plan for compliance with project rules (CLAUDE.md / .claude/rules/) before allowing exit"
+      "description": "PreToolUse(ExitPlanMode) hook that reviews the plan for compliance with project rules (CLAUDE.md / .claude/rules/) before allowing exit; also supports manual review of a plan written in a document file"
     },
     {
       "name": "plan-rubocop-review",

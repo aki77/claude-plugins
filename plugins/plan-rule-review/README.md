@@ -1,12 +1,14 @@
 # plan-rule-review
 
-Plan Mode 終了時（`ExitPlanMode`）に、プランがプロジェクトルールに準拠しているかを Claude 本体にレビューさせるプラグインです。
+Plan Mode 終了時（`ExitPlanMode`）に、プランがプロジェクトルールに準拠しているかを Claude 本体にレビューさせるプラグインです。Plan Mode 以外でドキュメントファイルに書いたプランも、ファイルを指定してエージェントにレビューを依頼できます（手動ファイルレビュー）。
 
 ## 背景
 
 Claude Code の Plan Mode は実装前にプランを確認できる便利な仕組みですが、プランを承認するのはユーザー自身しかおらず、プロジェクトルール（`CLAUDE.md` / `.claude/rules/`）への準拠漏れが見落とされやすいという問題があります。
 
 このプラグインは `ExitPlanMode` を `PreToolUse` フックで捕捉し、`plan-rule-review-run` スキルを起動してプランがプロジェクトルールに違反していないかをレビューさせます。違反があればプランを修正させてから実装に進ませることで、実装着手前にルール準拠を担保します。
+
+ドキュメントファイル（例: `docs/plans/foo.md`）に書いたプランは、「docs/plans/foo.md を plan-rule-review でレビューして」のようにエージェントへ依頼すると、エージェントが `plan-rule-review-run` スキルにファイルパスを渡して起動します。この場合、結果（`VERDICT`）を報告するのみで、ファイルの編集やマーカー追記は行いません。
 
 レビュー観点は **プロジェクトルール準拠チェックのみ** です（バグ・一般的なコード品質・スタイルは対象外）。
 
@@ -20,16 +22,19 @@ Claude Code の Plan Mode は実装前にプランを確認できる便利な仕
 4. Claude 本体は `plan-rule-review-run` スキルを起動し、その手順に従う:
    1. プラン全文から変更対象ファイルパスを抽出する
    2. `collect-plan-rules.mjs` にそのファイルリストを渡し、該当する `CLAUDE.md` / `.claude/rules/` ファイルのパス一覧だけを JSON で取得する（**glob 照合を機械的に行い、該当ルールを決定論的に絞り込む**）。グローバルルール（ルート直下 `CLAUDE.md`、および `paths` 未指定＝全ファイル適用の `.claude/rules/` ルール）は常に除外し、ディレクトリ階層由来の `CLAUDE.md` と `paths` が変更対象ファイルに一致したルールのみを返す
-   3. 絞り込み結果が空（該当ルール0件）なら、サブエージェントを起動せず本体がプラン末尾にマーカーを付けて即 `ExitPlanMode` する。該当ルールが1件でもあれば、レビュー専用のサブエージェント（general-purpose）を Task ツールで 1 つ起動する。サブエージェントは**絞り込み済みのパスのファイルのみ**を読み、プランのルール準拠を判定して、結果（`VERDICT: PASS` または `VERDICT: FAIL` ＋違反リスト）をテキストで本体に返す
-5. サブエージェントが違反ありを返したら、本体がプランを修正し（マーカーは付けずに）、再度 `ExitPlanMode` を呼ぶ
-6. サブエージェントが `VERDICT: PASS` を返したときのみ、本体がプラン末尾にマーカーを追記して `ExitPlanMode` を呼ぶ → ステップ 2 で即座に許可される（違反のないプランは 1 回のレビューで通過する）
+   3. 絞り込み結果が空（該当ルール0件）なら、サブエージェントを起動せず `VERDICT: PASS`（該当ルールなし）を出力する。該当ルールが1件でもあれば、レビュー専用のサブエージェント（general-purpose）を Task ツールで 1 つ起動する。サブエージェントは**絞り込み済みのパスのファイルのみ**を読み、プランのルール準拠を判定して、結果（`VERDICT: PASS` または `VERDICT: FAIL` ＋違反リスト）をテキストで本体に返す
+   4. スキルは結果（1 行目が `VERDICT: PASS` / `VERDICT: FAIL`）を出力して終了する。スキル自体はプランの編集・マーカー追記・`ExitPlanMode` 呼び出しを行わない
+5. 結果が `VERDICT: FAIL` なら、フックの reason の指示に従って本体が違反リストに沿ってプランを修正し（マーカーは付けずに）、再度 `ExitPlanMode` を呼ぶ
+6. 結果が `VERDICT: PASS` のときのみ、フックの reason の指示に従って本体がプラン末尾にマーカーを追記して `ExitPlanMode` を呼ぶ → ステップ 2 で即座に許可される（違反のないプランは 1 回のレビューで通過する）
 7. マーカーが付かないままレビュー回数が上限に到達すると、フックは素通し（`ExitPlanMode` を許可）し、無限ループを防ぐ
 
-レビュー判断は、プランを書いた本体とは独立した文脈のサブエージェントに委譲します。これにより、本体が自分の書いたプランを甘く自己レビューしてしまうバイアスを軽減します。どのルールファイルが該当するかは `collect-plan-rules.mjs` が `paths` frontmatter の glob 照合で機械的に絞り込むため、サブエージェントは渡されたパスのファイルだけを読めばよく、ルールファイル全体を列挙・照合する必要がありません。本体はサブエージェントの `VERDICT: PASS` 判定を受け取ったときのみマーカーを転記します。
+手動ファイルレビューでは、ステップ 1〜3 を共通のスキルがそのまま実行します（プラン本文は引数のファイルパスから読み込む）。フックを経由しないためマーカーや `ExitPlanMode` の処理は発生せず、`VERDICT` と違反リストが報告されるだけです。ファイルパスが指定されない場合は、パスの指定を求めて終了します。
+
+レビュー判断は、プランを書いた本体とは独立した文脈のサブエージェントに委譲します。これにより、本体が自分の書いたプランを甘く自己レビューしてしまうバイアスを軽減します。どのルールファイルが該当するかは `collect-plan-rules.mjs` が `paths` frontmatter の glob 照合で機械的に絞り込むため、サブエージェントは渡されたパスのファイルだけを読めばよく、ルールファイル全体を列挙・照合する必要がありません。`ExitPlanMode` 経由では、本体はスキルが返した `VERDICT: PASS` 判定を受け取ったときのみマーカーを転記します。
 
 ### カスタマイズ
 
-レビュー手順・判定観点・出力形式・サブエージェントへの指示文はすべて [`skills/plan-rule-review-run/SKILL.md`](skills/plan-rule-review-run/SKILL.md) に Markdown で記述されています。レビューの挙動を変えたい場合は、フックスクリプト（`.mjs`）ではなくこの `SKILL.md` を編集してください。該当ルールの絞り込みロジックは [`skills/plan-rule-review-run/scripts/collect-plan-rules.mjs`](skills/plan-rule-review-run/scripts/collect-plan-rules.mjs) にあります。
+判定手順・判定観点・出力形式・サブエージェントへの指示文は [`skills/plan-rule-review-run/SKILL.md`](skills/plan-rule-review-run/SKILL.md) に Markdown で記述されています。判定の挙動を変えたい場合はこの `SKILL.md` を編集してください。`ExitPlanMode` 時の後処理（マーカー追記・プラン修正・再 `ExitPlanMode` の指示と厳守事項）は [`hooks/review-plan.mjs`](hooks/review-plan.mjs) の `buildReason` にあります。該当ルールの絞り込みロジックは [`skills/plan-rule-review-run/scripts/collect-plan-rules.mjs`](skills/plan-rule-review-run/scripts/collect-plan-rules.mjs) にあります。
 
 ## インストール
 
