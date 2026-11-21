@@ -30,7 +30,7 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/plan-rule-review-run/scripts/collect-plan-rule
 
 手順1で抽出したファイルパスをすべて引数に渡して実行する。スクリプトは標準出力に以下を含む JSON を出力する:
 
-- `claudeMd`: 適用される `CLAUDE.md` のパス一覧（変更対象ファイルを含むディレクトリ・その祖先ディレクトリ配下の `CLAUDE.md`。ルート直下の `CLAUDE.md` はグローバルルールとして除外される）
+- `claudeMd`: 適用される `CLAUDE.md` のパス一覧（変更対象ファイルを含むディレクトリとその祖先ディレクトリの直下にある `CLAUDE.md`。ルート直下の `CLAUDE.md` はグローバルルールとして除外される）
 - `rules`: 適用される `.claude/rules/` 配下のルールファイル一覧。各エントリは `path` と `paths`（frontmatter の値）を持つ。`paths:` が指定され、かつ変更対象ファイルのいずれかがその glob パターンに一致するものだけが含まれる（`paths:` 未指定＝全ファイル適用のグローバルルールは除外される）。
 
 ルート直下の `CLAUDE.md` と `paths:` 未指定のグローバルルールを除外するのは、これらがプロジェクト全体に無条件で効くため確実に読み込み済みでプランに反映されている可能性が高く、レビューが無駄になりやすいためである。
@@ -41,7 +41,7 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/plan-rule-review-run/scripts/collect-plan-rule
 
 ## 手順3: レビュー専用サブエージェントを起動する
 
-Task tool で general-purpose サブエージェントを **1 つだけ** 起動し、次の内容を渡す。プラン全文と、手順2で得た `claudeMd` / `rules` のパス一覧を埋め込むこと。
+Agent ツール（旧称 Task）で general-purpose サブエージェントを **1 つだけ** 起動し、次の内容を渡す。プラン全文と、手順2で得た `claudeMd` / `rules` のパス一覧を埋め込むこと。
 
 > あなたはプロジェクトルール準拠レビュー専用のレビュアーです。
 > 以下のプラン（実装計画）が、列挙されたプロジェクトルールに **違反していないか** だけを判定してください。
