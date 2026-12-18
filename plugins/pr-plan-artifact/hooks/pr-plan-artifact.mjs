@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const ARTIFACT_NAME = "Plan";
+const MAX_PLAN_BYTES = 1024 * 1024;
 
 // ---- 純粋関数 ----------------------------------------------------------------
 
@@ -24,9 +25,9 @@ export function isTargetCommand(cmd) {
 }
 
 // JSONL の行配列から、最後に現れた planFilePath を返す。なければ null。
-// 対象:
-// - entry.attachment.planFilePath（plan_mode / plan_mode_exit / plan_file_reference）
-// - entry.message.content[] の ExitPlanMode tool_use の input.planFilePath
+// 対象は Claude Code 本体が書く attachment（plan_mode / plan_mode_exit / plan_file_reference）の
+// planFilePath だけ。モデルが入力を作る ExitPlanMode の tool_use は、任意のパスを
+// 公開させられる余地があるため使わない（承認時には plan_mode_exit も記録される）。
 // 末尾から走査し、最初に見つかった行で打ち切る。
 export function findLastPlanFilePath(lines) {
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -38,18 +39,22 @@ export function findLastPlanFilePath(lines) {
     } catch {
       continue;
     }
-    let found = null;
-    const take = (c) => {
-      if (typeof c === "string" && c !== "") found = c;
-    };
-    take(entry?.attachment?.planFilePath);
-    const content = entry?.message?.content;
-    for (const block of Array.isArray(content) ? content : []) {
-      if (block?.type === "tool_use" && block.name === "ExitPlanMode") take(block.input?.planFilePath);
-    }
-    if (found) return found;
+    const p = entry?.attachment?.planFilePath;
+    if (typeof p === "string" && p !== "") return p;
   }
   return null;
+}
+
+// 公開してよいプランファイルか。.md 拡張子・シンボリックリンクでない通常ファイル・サイズ上限内。
+// stat は lstat の結果（{ isFile(), isSymbolicLink(), size }）。
+export function isPublishablePlan(planPath, stat) {
+  return (
+    planPath.endsWith(".md") &&
+    !!stat &&
+    !stat.isSymbolicLink() &&
+    stat.isFile() &&
+    stat.size <= MAX_PLAN_BYTES
+  );
 }
 
 // `gh pr view --json number` の出力から PR 番号を返す。不正は null。
@@ -81,7 +86,14 @@ function main() {
   const transcriptPath = payload.transcript_path;
   if (typeof transcriptPath !== "string" || !transcriptPath) return;
   const planPath = findLastPlanFilePath(fs.readFileSync(transcriptPath, "utf-8").split("\n"));
-  if (!planPath || !fs.existsSync(planPath)) return;
+  if (!planPath) return;
+  let stat = null;
+  try {
+    stat = fs.lstatSync(planPath);
+  } catch {
+    return;
+  }
+  if (!isPublishablePlan(planPath, stat)) return;
 
   const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
   const prNumber = pickPrNumber(
@@ -142,16 +154,35 @@ if (process.env.NODE_TEST_CONTEXT && process.argv[1] === THIS_FILE) {
   const exitPlan = (p) =>
     j({ type: "assistant", message: { content: [{ type: "text", text: "x" }, { type: "tool_use", name: "ExitPlanMode", input: { planFilePath: p } }] } });
 
-  test("findLastPlanFilePath: 4つの形をそれぞれ拾う", () => {
+  test("findLastPlanFilePath: 3種の attachment を拾う", () => {
     assert.equal(findLastPlanFilePath([attach("plan_mode", "/p/a.md")]), "/p/a.md");
     assert.equal(findLastPlanFilePath([attach("plan_mode_exit", "/p/b.md")]), "/p/b.md");
     assert.equal(findLastPlanFilePath([attach("plan_file_reference", "/p/c.md")]), "/p/c.md");
-    assert.equal(findLastPlanFilePath([exitPlan("/p/d.md")]), "/p/d.md");
+  });
+
+  test("findLastPlanFilePath: ExitPlanMode の tool_use 入力は使わない", () => {
+    assert.equal(findLastPlanFilePath([exitPlan("/home/u/.ssh/id_rsa")]), null);
+    assert.equal(findLastPlanFilePath([attach("plan_mode", "/p/a.md"), exitPlan("/etc/passwd")]), "/p/a.md");
   });
 
   test("findLastPlanFilePath: 最後に現れたものが勝つ", () => {
-    assert.equal(findLastPlanFilePath([attach("plan_mode", "/p/a.md"), exitPlan("/p/b.md"), attach("plan_file_reference", "/p/c.md")]), "/p/c.md");
-    assert.equal(findLastPlanFilePath([attach("plan_file_reference", "/p/c.md"), exitPlan("/p/b.md")]), "/p/b.md");
+    assert.equal(findLastPlanFilePath([attach("plan_mode", "/p/a.md"), attach("plan_file_reference", "/p/c.md")]), "/p/c.md");
+  });
+
+  test("isPublishablePlan: .md の通常ファイルでサイズ上限内のときだけ true", () => {
+    const st = ({ file = true, link = false, size = 10 } = {}) => ({
+      isFile: () => file,
+      isSymbolicLink: () => link,
+      size,
+    });
+    assert.equal(isPublishablePlan("/p/a.md", st()), true);
+    assert.equal(isPublishablePlan("/p/a.txt", st()), false);
+    assert.equal(isPublishablePlan("/home/u/.ssh/id_rsa", st()), false);
+    assert.equal(isPublishablePlan("/p/a.md", st({ link: true })), false);
+    assert.equal(isPublishablePlan("/p/a.md", st({ file: false })), false);
+    assert.equal(isPublishablePlan("/p/a.md", st({ size: MAX_PLAN_BYTES })), true);
+    assert.equal(isPublishablePlan("/p/a.md", st({ size: MAX_PLAN_BYTES + 1 })), false);
+    assert.equal(isPublishablePlan("/p/a.md", null), false);
   });
 
   test("findLastPlanFilePath: 壊れた行・不正値はスキップし、該当なしは null", () => {
