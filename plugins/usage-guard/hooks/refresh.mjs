@@ -86,7 +86,7 @@ async function main() {
     // --setting-sources "" と --strict-mcp-config は必須（絶対に削らないこと）:
     // 子 claude 側で設定・フック・MCP を全て無効化する。これが無いと子プロセスの
     // SessionStart でこの refresh.mjs 自身が再発火し、無限に claude -p が増殖する。
-    // permission-gate / compact-handoff でも同じ理由で同じ組み合わせを使っている。
+    // permission-gate でも同じ理由で同じ組み合わせを使っている。
     // 「トークン更新に不要そうに見える」という理由で外してはいけない。
     execFileSync(
       "claude",
