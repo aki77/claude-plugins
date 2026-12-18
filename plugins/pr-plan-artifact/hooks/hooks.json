@@ -1,0 +1,17 @@
+{
+  "description": "gh pr create / gh pr ready の実行時に、セッションで最後に使ったプランファイルを PR アーティファクト「Plan」として登録する",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/pr-plan-artifact.mjs",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

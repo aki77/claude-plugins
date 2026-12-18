@@ -59,6 +59,11 @@
       "name": "pr-autofix",
       "source": "./plugins/pr-autofix",
       "description": "PostToolUse(Bash) hook that, after `gh pr create` or `gh pr ready` succeeds for a non-draft PR, launches a cloud session in the background via `claude --cloud` (permission mode auto) and asks it to enable Auto-fix for that PR, so CI failures and review comments are handled without relaying them by hand; launches at most once per PR using a lock in the git common dir, with an optional model and extra instructions read from the repository's .claude/pr-autofix.json"
+    },
+    {
+      "name": "pr-plan-artifact",
+      "source": "./plugins/pr-plan-artifact",
+      "description": "PostToolUse(Bash) hook that, when `gh pr create` or `gh pr ready` runs, finds the last Plan mode plan file used in the session from the transcript and publishes it as a PR artifact named `Plan` via `gh pr-artifact publish` (not tied to any commit; same-name artifacts are overwritten, so re-runs are idempotent); works for draft PRs and cloud sessions, does nothing when there is no plan file or PR, and only warns via systemMessage when publishing fails"
     }
   ]
 }

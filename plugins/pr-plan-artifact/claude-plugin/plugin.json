@@ -1,0 +1,18 @@
+{
+  "name": "pr-plan-artifact",
+  "version": "0.1.0",
+  "description": "PostToolUse(Bash) フックで、gh pr create / gh pr ready の実行時に、そのセッションで最後に使った Plan モードのプランファイルを gh pr-artifact publish で PR アーティファクト「Plan」として登録するプラグイン。コミットには紐付けず、同名のアーティファクトは上書きされるため再実行しても冪等。",
+  "author": {
+    "name": "aki77",
+    "email": "aki77@users.noreply.github.com"
+  },
+  "keywords": [
+    "hooks",
+    "post-tool-use",
+    "bash",
+    "github",
+    "pull-request",
+    "plan",
+    "artifact"
+  ]
+}
