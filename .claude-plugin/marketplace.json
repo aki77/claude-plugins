@@ -31,11 +31,6 @@
       "description": "Stop hook that moves plan files older than 30 days (by mtime) into an archived/ subdirectory, resolving the plans directory from the transcript's planFilePath and prefixing each filename with its last-modified timestamp (YYYY-MM-DD_HHMM)"
     },
     {
-      "name": "compact-handoff",
-      "source": "./plugins/compact-handoff",
-      "description": "SessionStart(compact) hook that extracts the raw log segment dropped by compaction and has `claude -p` summarize only the gaps the standard compaction summary tends to miss (rejected alternatives, unexecuted commitments, constraints), injecting the result as additionalContext"
-    },
-    {
       "name": "plan-workflow",
       "source": "./plugins/plan-workflow",
       "description": "UserPromptSubmit hook that injects Plan-drafting operating rules (requirement interview, model routing for drafting sub-agents, noting the plan-implementation skill) as additionalContext when permission_mode is plan, a PreToolUse(ExitPlanMode) command hook that checks whether an implementation plan references the plan-implementation skill and denies to prompt adding it if missing. Implementation-phase rules (delegating to Agents, model routing, running /simplify after implementation, no unsolicited commits) now live in the plan-implementation skill."

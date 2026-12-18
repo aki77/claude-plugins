@@ -188,4 +188,3 @@ flowchart TD
 ## 関連プラグイン
 
 - [`permission-gate`](../permission-gate) — `claude -p` を1回呼んで自然言語ルールを判定する方式を採用している。usage-guard の `refresh.mjs` も同じ `claude -p`（`--setting-sources ""` + `--strict-mcp-config` で子プロセスのフック再発火を防ぐ）を使う。
-- [`compact-handoff`](../compact-handoff) — 同じ `claude -p`（別プロセスの Claude）呼び出し方式を採用している。
