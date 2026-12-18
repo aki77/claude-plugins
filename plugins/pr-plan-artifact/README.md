@@ -24,11 +24,12 @@ flowchart TD
   F -->|失敗| H["systemMessage で警告"]
 ```
 
-- 拾う `planFilePath` は、transcript の次の4つの形のうち最後に現れたもの
+- 拾う `planFilePath` は、Claude Code 本体が transcript に書く次の attachment のうち最後に現れたもの
   - `attachment.type = plan_mode`（Plan モード中）
   - `attachment.type = plan_mode_exit`（Plan モード終了時）
   - `attachment.type = plan_file_reference`（コンテキストクリア後の実装セッションなど）
-  - assistant の `ExitPlanMode` tool_use の `input.planFilePath`（プラン承認時）
+- `ExitPlanMode` の tool_use 入力にも `planFilePath` があるが、モデルが入力を作るため使わない（プロンプトインジェクションなどで任意のファイルを公開させられるのを防ぐ）
+- 公開するのは、拡張子が `.md` で、シンボリックリンクではない通常ファイル、かつ 1MB 以下のものだけ。条件を満たさなければ何もしない
 - アーティファクト名は固定で `Plan`。同名は上書き更新されるので、`gh pr ready` で再実行されても冪等
 - プランは `--body-file` で渡す（パス中の `#` などが本文として解釈されるのを避けるため）
 - draft の PR でも、クラウドセッション（`CLAUDE_CODE_REMOTE=true`）でも動く
