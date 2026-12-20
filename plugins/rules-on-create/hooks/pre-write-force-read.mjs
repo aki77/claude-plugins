@@ -191,7 +191,7 @@ async function main() {
   mkdirSync(path.dirname(absTarget), { recursive: true });
   writeFileSync(absTarget, "");
 
-  const reason = `File '${filePath}' did not exist. It was created empty. Path-based rules may apply but are only loaded on Read. You MUST Read this file first (to load rules), then Write/Edit with the discovered rules.`;
+  const reason = `File '${filePath}' did not exist. It was created empty. Path-based rules may apply but are only loaded on Read. Read this file first to load those rules, then Write/Edit following them.`;
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
