@@ -9,6 +9,7 @@
 //   `script` 経由の `claude --cloud` を起動し、終了状態に応じてロックを扱う
 //
 // フックはどこで失敗しても exit 0 で素通しにする（Claude の作業を妨げない）。
+// 対象コマンドと判定した後の失敗は、無言で終わらせず systemMessage で理由を知らせる。
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,9 +22,37 @@ const KILL_GRACE_MS = 5_000;
 
 // ---- 純粋関数 ----------------------------------------------------------------
 
-// 厳密なシェル解析はしない。誤検知しても PR 取得とロックで被害は抑えられる。
+// `gh` がコマンドの位置（行頭や区切り文字の直後。予約語・環境変数の代入・パスは前に付いてよい）に
+// あるときだけ一致させる。末尾の先読みは `rg "x|gh pr create"` のような検索パターンを除くため。
+// 引用符やヒアドキュメントの中身は取り除かない（対応を読み違えると本物を見逃すため）。
+// バッククォートは、コミットメッセージ中の Markdown に一致してしまうので区切りに含めない。
+const TARGET_COMMAND_RE =
+  /(?:^|[;&|(\n])[ \t]*(?:(?:if|then|else|do|time|!|\{|env|command)\s+)*(?:\w+=(?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s"'$]|\$(?!\())*\s+)*(?:[\w.~/-]*\/)?gh\s+pr\s+(?:create|ready)(?=\s|$|[;&)])/;
+
 export function isTargetCommand(cmd) {
-  return typeof cmd === "string" && /\bgh\s+pr\s+(create|ready)\b/.test(cmd);
+  // TARGET_COMMAND_RE は `K=v` の行が続く長い入力で遅くなるので、無関係なコマンドは先に外す。
+  return typeof cmd === "string" && /\bgh\s+pr\s+(?:create|ready)\b/.test(cmd) && TARGET_COMMAND_RE.test(cmd);
+}
+
+function firstLine(text) {
+  return text?.trim().split("\n")[0] ?? "";
+}
+
+// 対象コマンドと判定した後の失敗をユーザーに知らせる文言を返す。知らせる必要がなければ null。
+// step は失敗した処理で、`gh pr view` なら "gh"。
+export function describeFailure(step, e) {
+  const prefix = "pr-autofix: ";
+  const reason = firstLine(e.stderr) || firstLine(e.message);
+  const retry = "`gh pr ready` を実行し直すか、ターミナル版の `/autofix-pr` で手動で起動できます";
+  if (step === "gh") {
+    if (e.code === "ETIMEDOUT") {
+      return `${prefix}gh pr view が時間切れになったためクラウドセッションを起動しませんでした。${retry}`;
+    }
+    // 現在のブランチに PR がないだけなら、知らせることはない。
+    if (/no pull requests found/i.test(e.stderr ?? "")) return null;
+    return `${prefix}gh pr view が失敗したためクラウドセッションを起動しませんでした（${reason}）。${retry}`;
+  }
+  return `${prefix}エラーのためクラウドセッションを起動しませんでした（${reason}）`;
 }
 
 // text が null（ファイルなし）なら {}。不正なら { error } を返す。
@@ -111,12 +140,13 @@ export function buildClaudeArgs({ prompt, model, platform }) {
 
 // ---- フックモード --------------------------------------------------------------
 
+// 失敗すると、stderr を持つ例外を投げる（成功時の stderr は `hint:` などを含むため使わない）。
 function run(cmd, args, cwd, timeout) {
   return execFileSync(cmd, args, {
     cwd,
     encoding: "utf-8",
     timeout,
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
 
@@ -139,6 +169,14 @@ function main() {
   const payload = JSON.parse(fs.readFileSync(0, "utf-8"));
   if (!isTargetCommand(payload?.tool_input?.command)) return;
 
+  try {
+    startAutofix(payload);
+  } catch (e) {
+    emit(describeFailure("other", e));
+  }
+}
+
+function startAutofix(payload) {
   const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
   const [toplevel, commonDirRaw] = run("git", ["rev-parse", "--show-toplevel", "--git-common-dir"], cwd, 5_000).split("\n");
   const commonDir = path.resolve(cwd, commonDirRaw);
@@ -156,7 +194,15 @@ function main() {
     return;
   }
 
-  const pr = pickPr(run("gh", ["pr", "view", "--json", "number,url,isDraft"], cwd, 8_000));
+  let prJson;
+  try {
+    prJson = run("gh", ["pr", "view", "--json", "number,url,isDraft"], cwd, 20_000);
+  } catch (e) {
+    const message = describeFailure("gh", e);
+    if (message) emit(message);
+    return;
+  }
+  const pr = pickPr(prJson);
   if (!pr) return;
 
   // mkdir の原子性で PR ごとに1回だけ起動する。git-common-dir 配下なので worktree 間で共有される。
@@ -275,6 +321,68 @@ if (process.env.NODE_TEST_CONTEXT && process.argv[1] === THIS_FILE) {
     assert.equal(isTargetCommand("mygh pr create"), false);
     assert.equal(isTargetCommand(undefined), false);
     assert.equal(isTargetCommand(""), false);
+  });
+
+  test("isTargetCommand: コマンドの位置にあれば一致する", () => {
+    for (const cmd of [
+      "git push && gh pr create",
+      "git push && \\\n  gh pr create --fill",
+      "url=$(gh pr create --fill)",
+      'echo "$(gh pr create)"',
+      "GH_TOKEN=x gh pr ready",
+      'GH_TOKEN="a b" gh pr create',
+      "GH_TOKEN=$(gh auth token) gh pr create",
+      "env A=b gh pr create",
+      "cat <<EOF > body.md\nbody\nEOF\ngh pr create -F body.md",
+      "cat body.md | gh pr create -F -",
+      "gh pr create | tail -1",
+      "if gh pr create; then echo ok; fi",
+      "if true; then gh pr create; fi",
+      "! gh pr create",
+      "{ gh pr create; }",
+      "/opt/homebrew/bin/gh pr create",
+    ]) {
+      assert.equal(isTargetCommand(cmd), true, cmd);
+    }
+  });
+
+  test("isTargetCommand: 引数の文字列に含むだけなら一致しない", () => {
+    for (const cmd of [
+      'grep "gh pr create" file',
+      "echo gh pr create",
+      `jq -n '{command:"gh pr create"}'`,
+      'rg "gh pr view|gh pr create" .',
+      "rg 'gh pr create|gh pr ready' .",
+      "git commit -m 'fix: `gh pr create` の判定を直す'",
+    ]) {
+      assert.equal(isTargetCommand(cmd), false, cmd);
+    }
+  });
+
+  test("describeFailure: gh の時間切れは手動での起動方法を添える", () => {
+    const message = describeFailure("gh", { code: "ETIMEDOUT", stderr: "", message: "spawnSync gh ETIMEDOUT" });
+    assert.match(message, /時間切れ/);
+    assert.match(message, /gh pr ready/);
+    assert.match(message, /\/autofix-pr/);
+  });
+
+  test("describeFailure: PR がないだけなら null", () => {
+    assert.equal(describeFailure("gh", { status: 1, stderr: 'no pull requests found for branch "x"\n', message: "Command failed" }), null);
+  });
+
+  test("describeFailure: gh のその他のエラーは stderr の1行目、なければ message の1行目を添える", () => {
+    const message = describeFailure("gh", { status: 4, stderr: "\nauth error\nsecond line\n", message: "Command failed" });
+    assert.match(message, /（auth error）/);
+    assert.ok(!message.includes("second line"));
+    assert.match(describeFailure("gh", { status: 1, stderr: "", message: "Command failed: gh\nx" }), /（Command failed: gh）/);
+    assert.match(describeFailure("gh", { code: "ENOENT", stderr: undefined, message: "spawnSync gh ENOENT" }), /（spawnSync gh ENOENT）/);
+  });
+
+  test("describeFailure: gh 以外の例外も理由の1行目を添える", () => {
+    const message = describeFailure("other", { code: "ETIMEDOUT", message: "spawnSync git ETIMEDOUT\nx" });
+    assert.match(message, /（spawnSync git ETIMEDOUT）/);
+    assert.ok(!message.includes("gh pr view"));
+    assert.match(describeFailure("other", { status: 128, stderr: "fatal: not a git repository\n", message: "Command failed: git" }), /（fatal: not a git repository）/);
   });
 
   test("parseConfig: ファイルなしは {}", () => {

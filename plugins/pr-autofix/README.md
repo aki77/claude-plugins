@@ -18,19 +18,24 @@ PR を出したあと、CI の失敗やレビュー指摘を人間が読んで A
 flowchart TD
   A["PostToolUse Bash"] --> B{"CLAUDE_CODE_REMOTE が true か"}
   B -->|true| Z["exit 0"]
-  B -->|false| C{"command が gh pr create か ready を含むか"}
-  C -->|含まない| Z
-  C -->|含む| D["cwd から git toplevel と git common dir を取得"]
+  B -->|false| C{"command が gh pr create か ready を実行するか"}
+  C -->|しない| Z
+  C -->|する| D["cwd から git toplevel と git common dir を取得"]
+  D -->|失敗| W["起動せず systemMessage で理由を表示して exit 0"]
   D --> E{"pr-autofix.json は正しいか"}
-  E -->|不正| W["起動せず systemMessage で警告"]
-  E -->|なし か 正しい| F["gh pr view で番号 URL draft を取得"]
+  E -->|不正| W
+  E -->|なし か 正しい| F["gh pr view で番号 URL draft を取得 最大20秒"]
+  F -->|時間切れ か エラー| W
   F --> G{"draft でない PR があるか"}
   G -->|なし| Z
   G -->|あり| H{"ロックを mkdir で取得できたか"}
   H -->|既存| Z
+  H -->|失敗| W
   H -->|取得| I["launcher を detached 起動"]
   I --> J["systemMessage で起動中を通知して exit 0"]
 ```
+
+`gh pr view` が時間切れやエラーで起動しなかったときは、`gh pr ready` を実行し直すとフックがもう一度動きます。ターミナル版なら `/autofix-pr` でも起動できます。
 
 `claude --cloud` はリポジトリの clone や setup script の完了を待つため、数分かかることがあります。フックの中で同期的に待つと、フックの timeout を超えるか、その間ローカルのセッションが止まってしまうため、バックグラウンドで起動しています。
 
@@ -127,7 +132,9 @@ flowchart TD
 
 ## 既知の制限
 
-- `gh pr (create|ready)` の判定は文字列の一致なので、`echo` の引数などに含まれていても発火しうる（PR の取得とロックで実害は抑えられる）
+- `gh pr create` / `gh pr ready` を実行するコマンドかどうかは正規表現で判定しており、シェルの構文は解析しない。そのため次の誤検知と見逃しが残る
+  - 誤検知: 引用符やヒアドキュメントの中でも、行頭や `;` `&` `|` `(` の直後に `gh pr create` があり、その後ろが空白・行末・`;` `&` `)` なら発火する。例: `grep -E "(gh pr view|gh pr create)" file`（現在のブランチに draft でない PR があり、ロックがなければクラウドセッションが起動する）
+  - 見逃し: `gh` の前に置けるのは `if` `then` `else` `do` `time` `!` `{` `env` `command`、`VAR=値`、`gh` のパスだけ。`timeout 60 gh pr create`、`while ! gh pr ready`、バッククォートや `bash -c "gh pr create"` での実行では発火しない。`gh pr create|tail` や `gh pr create>log` のように、空白なしで `|` や `>` が続く形も同じ
 - PR は `gh pr view`（現在のブランチの PR）で取得するため、`gh pr ready 123` のように別ブランチの PR を指定した場合はその PR を対象にしない
 - ロックは成功後も残るため、同じ PR でクラウドセッションを起動し直すときは手動で `/autofix-pr` を使う（ロックを消せば再び自動起動の対象になる）
 - launcher は `claude` の標準入力を `/dev/null` にして起動する
